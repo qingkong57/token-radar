@@ -14,7 +14,7 @@
   var app = document.getElementById('board');
   var WATCHLIST = {};
   DATA.rows.forEach(function (r) { if (r.rank <= DATA.watchlist_size) WATCHLIST[r.slug] = true; });
-  var state = { q: '', category: 'all', chain: 'all', wl: false, tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
+  var state = { q: '', category: 'all', chain: 'all', wl: false, tab: 'pre-token', sort: 'implied', dir: -1, selected: null, compare: [], compareMode: false };
 
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function fmtUsd(n) {
@@ -222,6 +222,7 @@
       el('div', { class: 'field' }, el('label', { for: 'chain', text: 'Chain' }), chainSelect),
       el('label', { class: 'check', for: 'wl' }, wl, 'Watchlist only'),
       el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Token status' }), el('div', { class: 'tabs' }, pre, live)),
+      el('button', { class: 'button compare-toggle', type: 'button', 'aria-pressed': state.compareMode ? 'true' : 'false', text: state.compareMode ? 'Comparing (' + state.compare.length + '/3)' : 'Compare protocols', onclick: function () { state.compareMode = !state.compareMode; if (!state.compareMode) state.compare = []; render(); } }),
       el('span', { class: 'count', text: state.tab === 'pre-token' ? rows().length + ' rows shown' : DATA.live.length + ' live-token protocols' })
     );
   }
@@ -256,6 +257,7 @@
         onclick: function () { openDetail(r.slug); },
         onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(r.slug); } }
       },
+        state.compareMode ? el('td', null, el('input', { type: 'checkbox', checked: state.compare.indexOf(r.slug) >= 0 ? 'checked' : null, 'aria-label': 'Compare ' + r.name, onclick: function (e) { e.stopPropagation(); toggleCompare(r.slug); } })) : null,
         el('td', { class: 'num' }, el('span', { class: 'rank-badge', text: String(r.rank) })),
         el('td', null, el('div', { class: 'name' },
           el('span', null, el('b', { text: r.name }), WATCHLIST[r.slug] ? el('span', { class: 'watch', text: 'WATCHLIST' }) : null),
@@ -278,6 +280,7 @@
         el('table', null,
           el('caption', { class: 'sub', text: 'Pre-token protocols, strongest implied value first. Select a row for its thesis, model and farm plan.' }),
           el('thead', null, el('tr', null,
+            state.compareMode ? el('th', { scope: 'col', text: 'Compare' }) : null,
             sortHeader('implied', 'Rank'),
             sortHeader('name', 'Protocol'),
             sortHeader('tvl', 'TVL'),
@@ -316,6 +319,59 @@
     );
   }
 
+  // Compare up to three protocols side by side on the same figures the board
+  // ranks on, plus the farm capital each one asks for, so choosing between
+  // two similar launches is a reading problem instead of a memory problem.
+  // Compare mode only adds a checkbox column while it is on; the board, the
+  // detail view and the filtered view are untouched when it is off.
+  function toggleCompare(slug) {
+    var at = state.compare.indexOf(slug);
+    if (at >= 0) state.compare.splice(at, 1);
+    else if (state.compare.length < 3) state.compare.push(slug);
+    render();
+  }
+  function compareRows() {
+    return state.compare.map(function (slug) {
+      return DATA.rows.filter(function (r) { return r.slug === slug; })[0];
+    }).filter(function (r) { return !!r; });
+  }
+  function compareMetric(label, values) {
+    return el('tr', null,
+      el('th', { scope: 'row', text: label }),
+      values.map(function (v) { return el('td', { class: 'num', text: v }); })
+    );
+  }
+  function comparePanel() {
+    var picked = compareRows();
+    var head = el('tr', null,
+      el('th', { scope: 'col', text: 'Figure' }),
+      picked.map(function (r) { return el('th', { scope: 'col', text: r.name }); })
+    );
+    var body = el('tbody');
+    body.appendChild(compareMetric('Rank', picked.map(function (r) { return '#' + r.rank; })));
+    body.appendChild(compareMetric('Implied value', picked.map(function (r) { return fmtUsd(r.implied_value_usd); })));
+    body.appendChild(compareMetric('TVL', picked.map(function (r) { return fmtUsd(r.tvl_usd); })));
+    body.appendChild(compareMetric('Seven-day growth', picked.map(function (r) { return fmtPct(r.change_7d); })));
+    body.appendChild(compareMetric('Age with no token', picked.map(function (r) { return fmtAge(r.age_days); })));
+    body.appendChild(compareMetric('Peer multiple', picked.map(function (r) { return fmtMult(r.category_multiple); })));
+    body.appendChild(compareMetric('Chains', picked.map(function (r) { return (r.chains || []).join(', ') || 'n/a'; })));
+    body.appendChild(compareMetric('Farm capital', picked.map(function (r) { return '$' + capitalFor(r); })));
+    body.appendChild(compareMetric('Watchlist', picked.map(function (r) { return WATCHLIST[r.slug] ? 'yes' : 'early radar'; })));
+    body.appendChild(compareMetric('Thesis', picked.map(function (r) { return (r.thesis || '').replace(/<[^>]+>/g, '').slice(0, 140); })));
+    return el('section', { class: 'panel compare' },
+      el('div', { class: 'compare-head' },
+        el('h2', { text: 'Compare protocols' }),
+        el('button', { class: 'button', type: 'button', text: 'Clear', onclick: function () { state.compare = []; render(); } }),
+        el('button', { class: 'button', type: 'button', text: 'Done comparing', onclick: function () { state.compareMode = false; state.compare = []; render(); } })
+      ),
+      picked.length < 2
+        ? el('p', { class: 'sub', text: picked.length === 0 ? 'Tick up to three rows in the board above and their figures will sit side by side here.' : 'One picked so far: tick one or two more rows to line them up.' })
+        : null,
+      el('div', { class: 'table-wrap' }, el('table', null, el('thead', null, head), body)),
+      el('p', { class: 'note', text: 'Implied value is the same radar-2 estimate the board ranks on, recomputed from the snapshot; it is not a price.' })
+    );
+  }
+
   function modelPanel() {
     var m = DATA.model;
     var peers = DATA.category_multiples.filter(function (c) { return c.live_peers > 0; }).slice(0, 18);
@@ -349,6 +405,7 @@
         el('h2', { id: 'detail-title', text: row.name }),
         el('p', { class: 'sub', text: (row.category || 'Other') + ' on ' + (row.chains && row.chains.length ? row.chains.join(', ') : 'an unnamed chain') })
       ),
+      el('button', { class: 'close', type: 'button', text: state.compare.indexOf(slug) >= 0 ? 'In compare' : 'Add to compare', onclick: function () { if (state.compare.indexOf(slug) < 0 && state.compare.length < 3) state.compare.push(slug); state.compareMode = true; dialog.close(); render(); } }),
       el('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: function () { dialog.close(); } })
     ));
     dialog.appendChild(el('p', { class: 'thesis', html: row.thesis.replace(/(\$[\d.]+[BMK])/, '<b>$1</b>') }));
@@ -389,6 +446,7 @@
     shell.appendChild(hero());
     shell.appendChild(controls());
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
+    if (state.tab === 'pre-token' && state.compareMode) shell.appendChild(comparePanel());
     if (state.tab === 'pre-token') shell.appendChild(modelPanel());
     app.appendChild(shell);
     app.setAttribute('aria-busy', 'false');

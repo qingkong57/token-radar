@@ -129,6 +129,16 @@ tr.top3 .rank-badge { background: var(--gold); border-color: var(--gold); color:
 .steps b { display: block; font-weight: 500; }
 .cost { color: var(--muted); font-size: 12px; font-family: var(--font-num); }
 
+.compare-toggle[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #06130c; font-weight: 600; }
+.compare { margin-top: 16px; padding: 24px; display: grid; gap: 14px; }
+.compare-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.compare-head h2 { margin-right: auto; }
+.compare tbody th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+.compare tbody tr { cursor: default; }
+.compare tbody tr:hover { background: transparent; }
+.compare .num { white-space: normal; }
+tbody td input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer; }
+
 @media (max-width: 900px) {
   .shell { padding: 20px 16px 48px; }
   .hero { grid-template-columns: 1fr; gap: 20px; }
