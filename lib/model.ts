@@ -161,6 +161,9 @@ export interface RadarData {
   model: ModelConstants;
   model_version: string;
   watchlist_size: number;
+  /** The watchlist's slugs, in snapshot order: the dashboard's WATCHLIST badge reads this list,
+   *  never the rank, because a watchlist protocol can rank below the floor's size. */
+  watchlist: string[];
   board_size: number;
   early_size: number;
   live_size: number;
@@ -208,9 +211,20 @@ export function isPreToken(p: SnapshotProtocol): boolean {
   return p.mcap_usd === null && p.gecko_id === null && p.symbol === null;
 }
 
-/** Whether a protocol is one the board may rank: pre-token, not an exchange, not a versioned pool. */
+/** Whether a protocol is one the board may rank: pre-token, not an exchange, not a versioned pool,
+ *  and not infrastructure that moves or stakes other protocols' assets. A bridge carries value
+ *  between chains and a staking pool stakes a chain's own asset: neither is a token launch, so
+ *  neither is ranked. The watchlist floor still holds: a watchlist slug is ranked whatever its
+ *  category, and the board refuses a board that misses one. */
+const NON_LAUNCH_CATEGORIES = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Staking Pool']);
+
 export function isRankable(p: SnapshotProtocol): boolean {
-  return isPreToken(p) && p.category !== 'CEX' && !VERSIONED.test(p.name);
+  return (
+    isPreToken(p) &&
+    p.category !== 'CEX' &&
+    !VERSIONED.test(p.name) &&
+    !NON_LAUNCH_CATEGORIES.has(p.category ?? '')
+  );
 }
 
 /**
@@ -371,18 +385,72 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
+/** One farm step's call, from the protocol's own figures: FARM means the step earns its cost,
+ *  SKIP means it does not. The call differs per protocol because the figures differ: implied
+ *  value, 7-day growth, age with no token and the capital at stake. A step with no call is a
+ *  step no two protocols can tell apart. */
+function farmVerdicts(
+  p: SnapshotProtocol,
+  age: number | null,
+  implied: number,
+  growthPct: number | null,
+): string[] {
+  const capital = capitalFor(p);
+  const hold = holdDaysFor(age);
+  const growth =
+    growthPct === null
+      ? 'no 7-day change reported'
+      : `${growthPct > 0 ? '+' : ''}${growthPct.toFixed(2)}% in 7 days`;
+  const ageText = age === null ? 'no listing date on record' : `${age} days with no token`;
+  const growing = growthPct !== null && growthPct > 0;
+  const shrinking = growthPct !== null && growthPct < -20;
+  return [
+    implied >= 25_000_000
+      ? `Verdict: FARM — implied value clears $25M, so a dedicated wallet is worth it.`
+      : `Verdict: SKIP — implied value is under $25M, so farm it from your main wallet instead.`,
+    shrinking
+      ? `Verdict: SKIP — TVL ${growth}: do not add fresh capital to a shrinking protocol.`
+      : implied < 10_000_000
+        ? `Verdict: SKIP — implied value is under $10M, so the position is too small to chase.`
+        : `Verdict: FARM — TVL ${growth} and implied value clears $10M, so the position earns its capital.`,
+    growing
+      ? `Verdict: FARM — TVL is growing, so weekly activity compounds.`
+      : `Verdict: SKIP — TVL ${growth}, so weekly actions add little; one qualifying action a month is enough.`,
+    hold > 30
+      ? `Verdict: FARM — ${ageText}, so the ${hold}-day hold is what gets the position counted.`
+      : `Verdict: SKIP — ${ageText}, so keep the 30-day minimum only; a longer hold adds nothing.`,
+    age === null || age < 365
+      ? `Verdict: FARM — ${ageText}, so the points page can still change; check it monthly.`
+      : `Verdict: SKIP — ${ageText} and still no launch, so the points page rarely changes; check it quarterly.`,
+    capital >= 100
+      ? `Verdict: FARM — $${capital} at stake, so keep it in one wallet; splitting it invites a filter.`
+      : `Verdict: SKIP — only $${capital} at stake, so splitting gains nothing anyway.`,
+    (age !== null && age >= 365) || implied >= 100_000_000
+      ? `Verdict: FARM — ${ageText}, so keep the log ready to exit fast when the launch lands.`
+      : `Verdict: SKIP — the launch is far off, so a light log is enough for now.`,
+  ];
+}
+
 /**
- * A protocol's farm plan: seven steps, each an action with a cost and a time. The plan is derived
- * from the protocol's own record (category, chains, TVL, age), never from a hand-written list of
- * names. The seventh step is the exit: how to leave without losing the record of the position.
+ * A protocol's farm plan: seven steps, each an action with a cost, a time, and its own
+ * FARM/SKIP verdict from the protocol's figures. The plan is derived from the protocol's
+ * own record (category, chains, TVL, age, implied value, 7-day growth), never from a
+ * hand-written list of names. The seventh step is the exit: how to leave without losing
+ * the record of the position.
  */
-export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
+export function farmSteps(
+  p: SnapshotProtocol,
+  age: number | null,
+  implied: number,
+  growthPct: number | null,
+): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const action = actionFor(p, capital, chain);
   const gas = capital >= 150 ? 8 : 4;
-  return [
+  const verdicts = farmVerdicts(p, age, implied, growthPct);
+  const steps: FarmStep[] = [
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
       cost: 'under $3 of gas for the first transaction',
@@ -419,6 +487,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '5 minutes',
     },
   ];
+  return steps.map((s, i) => ({ ...s, text: `${s.text} ${verdicts[i]}` }));
 }
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
@@ -470,7 +539,7 @@ export function buildBoard(
       breadth_multiplier: round4(s.breadthMult),
       age_days: s.age,
     },
-    farm_steps: farmSteps(s.p, s.age).map(stepText),
+    farm_steps: farmSteps(s.p, s.age, s.implied, s.p.change_7d === null ? null : s.growthPct).map(stepText),
   }));
 }
 
@@ -529,6 +598,7 @@ export function buildRadar(
     model,
     model_version: MODEL_VERSION,
     watchlist_size: snapshot.watchlist.length,
+    watchlist: [...snapshot.watchlist],
     board_size: board.length,
     early_size: early,
     live_size: live.length,

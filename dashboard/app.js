@@ -4,8 +4,9 @@
 //
 // The page recomputes each row's implied value from the snapshot figures data.js carries, with the
 // same four factors main.ts uses, and says in the detail view whether the number matches board.json.
-// The farm plan is the same derivation main.ts writes to board.json: category, chains, TVL and age
-// decide the action, the capital, the hold and every cost and time. No name is special-cased.
+// The farm plan is the same derivation main.ts writes to board.json: category, chains, TVL, age,
+// implied value and 7-day growth decide the action, the capital, the hold, every cost and time,
+// and each step's FARM/SKIP verdict. No name is special-cased.
 (function () {
   'use strict';
 
@@ -13,7 +14,7 @@
   if (!DATA) return;
   var app = document.getElementById('board');
   var WATCHLIST = {};
-  DATA.rows.forEach(function (r) { if (r.rank <= DATA.watchlist_size) WATCHLIST[r.slug] = true; });
+  (DATA.watchlist || []).forEach(function (s) { WATCHLIST[s] = true; });
   var state = { q: '', category: 'all', chain: 'all', wl: false, tab: 'pre-token', sort: 'implied', dir: -1, selected: null, compare: [], compareMode: false };
 
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -104,21 +105,60 @@
     if (s.length < 20) s = s + " Hold the position and check the protocol's own page.";
     return s;
   }
-  function farmSteps(p) {
-    var chain = chainOf(p);
-    var capital = capitalFor(p);
-    var hold = holdDaysFor(p.age_days);
-    var gas = capital >= 150 ? 8 : 4;
-    return [
-      { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
-      { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + gas + ' of gas', time: '15 minutes to set up' },
-      { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote, and vary the day you do it.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
-      { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
-      { text: "Open the protocol's own points or rewards page once a month and check the position is counted; claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes a month' },
-      { text: 'Never split the same funds across many wallets for this protocol: one real position beats ten thin ones, and thin ones get filtered.', cost: 'nothing, it is a warning', time: 'no time' },
-      { text: 'Write the wallet, the dates and every transaction in a farm log, and unwind in the reverse order you entered so nothing is left locked.', cost: 'nothing but the log', time: '5 minutes' }
-    ].map(stepText);
-  }
+// One farm step's call, from the protocol's own figures: FARM means the step earns its cost,
+// SKIP means it does not. This is the same derivation main.ts writes to board.json, so the
+// detail view and the board can never disagree about a step's verdict.
+function farmVerdicts(p, capital, hold) {
+  var implied = p.implied_value_usd;
+  var growthPct = p.change_7d === null || p.change_7d === undefined ? null : Math.min(120, Math.max(-60, p.change_7d));
+  var age = p.age_days === null || p.age_days === undefined ? null : p.age_days;
+  var growth = growthPct === null ? 'no 7-day change reported' : (growthPct > 0 ? '+' : '') + growthPct.toFixed(2) + '% in 7 days';
+  var ageText = age === null ? 'no listing date on record' : age + ' days with no token';
+  var growing = growthPct !== null && growthPct > 0;
+  var shrinking = growthPct !== null && growthPct < -20;
+  return [
+    implied >= 25e6
+      ? 'Verdict: FARM — implied value clears $25M, so a dedicated wallet is worth it.'
+      : 'Verdict: SKIP — implied value is under $25M, so farm it from your main wallet instead.',
+    shrinking
+      ? 'Verdict: SKIP — TVL ' + growth + ': do not add fresh capital to a shrinking protocol.'
+      : implied < 10e6
+        ? 'Verdict: SKIP — implied value is under $10M, so the position is too small to chase.'
+        : 'Verdict: FARM — TVL ' + growth + ' and implied value clears $10M, so the position earns its capital.',
+    growing
+      ? 'Verdict: FARM — TVL is growing, so weekly activity compounds.'
+      : 'Verdict: SKIP — TVL ' + growth + ', so weekly actions add little; one qualifying action a month is enough.',
+    hold > 30
+      ? 'Verdict: FARM — ' + ageText + ', so the ' + hold + '-day hold is what gets the position counted.'
+      : 'Verdict: SKIP — ' + ageText + ', so keep the 30-day minimum only; a longer hold adds nothing.',
+    age === null || age < 365
+      ? 'Verdict: FARM — ' + ageText + ', so the points page can still change; check it monthly.'
+      : 'Verdict: SKIP — ' + ageText + ' and still no launch, so the points page rarely changes; check it quarterly.',
+    capital >= 100
+      ? 'Verdict: FARM — $' + capital + ' at stake, so keep it in one wallet; splitting it invites a filter.'
+      : 'Verdict: SKIP — only $' + capital + ' at stake, so splitting gains nothing anyway.',
+    (age !== null && age >= 365) || implied >= 100e6
+      ? 'Verdict: FARM — ' + ageText + ', so keep the log ready to exit fast when the launch lands.'
+      : 'Verdict: SKIP — the launch is far off, so a light log is enough for now.'
+  ];
+}
+function farmSteps(p) {
+  var chain = chainOf(p);
+  var capital = capitalFor(p);
+  var hold = holdDaysFor(p.age_days);
+  var gas = capital >= 150 ? 8 : 4;
+  var verdicts = farmVerdicts(p, capital, hold);
+  var steps = [
+    { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
+    { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + gas + ' of gas', time: '15 minutes to set up' },
+    { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote, and vary the day you do it.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
+    { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
+    { text: "Open the protocol's own points or rewards page once a month and check the position is counted; claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes a month' },
+    { text: 'Never split the same funds across many wallets for this protocol: one real position beats ten thin ones, and thin ones get filtered.', cost: 'nothing, it is a warning', time: 'no time' },
+    { text: 'Write the wallet, the dates and every transaction in a farm log, and unwind in the reverse order you entered so nothing is left locked.', cost: 'nothing but the log', time: '5 minutes' }
+  ];
+  return steps.map(function (s, i) { s.text = s.text + ' ' + verdicts[i]; return stepText(s); });
+}
 
   function readHash() {
     var hash = window.location.hash.replace(/^#/, '');
